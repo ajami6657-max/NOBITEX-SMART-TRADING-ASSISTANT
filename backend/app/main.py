@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from contextlib import asynccontextmanager
@@ -43,13 +44,19 @@ def _f(value: Any) -> float:
 
 
 def ema(values: list[float], period: int) -> list[float]:
-    if len(values) < period:
+    # Preserve leading NaNs (needed by MACD) and seed from the first
+    # contiguous window of finite values.
+    start = next((i for i, value in enumerate(values) if math.isfinite(value)), None)
+    if start is None or len(values) - start < period:
         return []
     alpha = 2.0 / (period + 1)
-    result = [sum(values[:period]) / period]
-    for value in values[period:]:
-        result.append(value * alpha + result[-1] * (1 - alpha))
-    return [float("nan")] * (period - 1) + result
+    seed = sum(values[start:start + period]) / period
+    result = [float("nan")] * (start + period - 1) + [seed]
+    previous = seed
+    for value in values[start + period:]:
+        previous = value * alpha + previous * (1 - alpha)
+        result.append(previous)
+    return result
 
 
 def rsi(values: list[float], period: int = 14) -> float | None:
