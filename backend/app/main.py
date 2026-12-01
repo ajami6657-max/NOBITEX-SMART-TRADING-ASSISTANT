@@ -44,18 +44,24 @@ def _f(value: Any) -> float:
 
 
 def ema(values: list[float], period: int) -> list[float]:
-    # Preserve leading NaNs (needed by MACD) and seed from the first
-    # contiguous window of finite values.
+    # Return an array aligned 1:1 with the input. This is essential when
+    # subtracting MACD's 12- and 26-period EMAs candle by candle.
+    result = [float("nan")] * len(values)
     start = next((i for i, value in enumerate(values) if math.isfinite(value)), None)
     if start is None or len(values) - start < period:
-        return []
+        return result
     alpha = 2.0 / (period + 1)
     seed = sum(values[start:start + period]) / period
-    result = [float("nan")] * (start + period - 1) + [seed]
+    seed_index = start + period - 1
+    result[seed_index] = seed
     previous = seed
-    for value in values[start + period:]:
+    for i in range(seed_index + 1, len(values)):
+        value = values[i]
+        if not math.isfinite(value):
+            result[i] = float("nan")
+            continue
         previous = value * alpha + previous * (1 - alpha)
-        result.append(previous)
+        result[i] = previous
     return result
 
 
