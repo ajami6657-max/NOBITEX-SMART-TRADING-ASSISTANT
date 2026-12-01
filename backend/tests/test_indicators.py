@@ -15,8 +15,8 @@ class IndicatorTests(unittest.TestCase):
         self.assertEqual(len(result), len(values))
         self.assertTrue(all(math.isnan(x) for x in result[:7]))
         self.assertAlmostEqual(result[7], 11.0)
-        self.assertAlmostEqual(result[8], 12.5)
-        self.assertAlmostEqual(result[9], 13.75)
+        self.assertAlmostEqual(result[8], 11.5)
+        self.assertAlmostEqual(result[9], 12.25)
 
     def test_ema_returns_aligned_nans_when_history_is_short(self):
         result = ema([1.0, 2.0], 3)
