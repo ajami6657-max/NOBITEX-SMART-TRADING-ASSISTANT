@@ -186,6 +186,17 @@ def analyse_candles(candles: dict, symbol: str, timeframe: str) -> dict:
             score += 10; reasons.append("افزایش حجم همراه کندل صعودی")
         elif close[-1] < close[-2]:
             score -= 10; reasons.append("افزایش حجم همراه کندل نزولی")
+
+    # Treat UT Bot direction and weak participation as explicit risk filters.
+    # A bearish UT state must not leave a strong long score unchallenged.
+    if ut_state == "صعودی":
+        score += 8; reasons.append("وضعیت UT Bot صعودی")
+    elif ut_state == "نزولی":
+        score -= 15; reasons.append("هشدار: وضعیت UT Bot نزولی")
+    if volume_ratio < 0.2:
+        score -= 20; reasons.append("هشدار: حجم بسیار پایین")
+    elif volume_ratio < 0.5:
+        score -= 10; reasons.append("هشدار: حجم پایین‌تر از حد تأیید")
     score = max(0, min(100, score))
     signal = "خرید احتمالی" if score >= 75 else "فروش/خروج احتمالی" if score <= 25 else "انتظار"
 
