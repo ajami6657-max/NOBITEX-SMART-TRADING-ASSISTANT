@@ -302,7 +302,11 @@ async def handle_text(client: httpx.AsyncClient, chat_id: str, text: str) -> Non
             await send_text(client, chat_id, "دریافت فهرست بازارها ناموفق بود؛ اتصال را بررسی کن.")
         return
     if command[0] in ("/find", "جستجو"):
-        await send_text(client, chat_id, await find_markets(command[1] if len(command) > 1 else ""))
+        try:
+            await send_text(client, chat_id, await find_markets(command[1] if len(command) > 1 else ""))
+        except Exception as exc:
+            log.warning("Market search failed: %s", exc)
+            await send_text(client, chat_id, "جست‌وجوی بازارها ناموفق بود؛ اتصال را بررسی کن.")
         return
     if command[0] in ("/ai", "/ask", "هوش"):
         question = " ".join(command[1:])
