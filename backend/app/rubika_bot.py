@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from .main import analyse_symbol
+from .main import analyse_symbol, get_market_stats
 
 log = logging.getLogger("rubika-bot")
 API_ROOT = "https://botapi.rubika.ir/v3"
@@ -78,16 +78,62 @@ HELP = (
     "/signal BTCIRT — تحلیل ۵ دقیقه\n"
     "/signal BTCIRT 15 — تحلیل ۱۵ دقیقه\n"
     "/signal ETHUSDT 60 — تحلیل یک‌ساعته\n"
+    "/scan — اسکن ۱۰ بازار پرتراکنش در تایم‌فریم ۵ دقیقه\n"
     "/help — راهنما\n\n"
     "تایم‌فریم‌های مجاز: 1، 5، 15، 60، 240\n"
     "این ربات فقط داده عمومی بازار را تحلیل می‌کند و سفارش ثبت نمی‌کند."
 )
 
 
+async def scan_top_markets() -> str:
+    """One-shot public-market scan; returns candidates, never places orders."""
+    stats = await get_market_stats()
+    candidates = []
+    for key, value in stats.items():
+        if key == "global" or not isinstance(value, dict):
+            continue
+        if not key.endswith(("-rls", "-usdt")) or value.get("isClosed"):
+            continue
+        try:
+            volume = float(value.get("volumeDst") or 0)
+        except (TypeError, ValueError):
+            volume = 0.0
+        base, quote = key.split("-", 1)
+        symbol = base.upper() + ("IRT" if quote == "rls" else "USDT")
+        candidates.append((volume, symbol))
+    candidates.sort(reverse=True)
+    results = []
+    for _, symbol in candidates[:10]:
+        try:
+            result = await analyse_symbol(symbol, "5")
+            if result.get("status") == "ok" and result.get("signal") in ("خرید احتمالی", "فروش/خروج احتمالی"):
+                ind = result.get("indicators", {})
+                results.append(
+                    f"{symbol}: {result['signal']} | امتیاز {result['score']}/100"
+                    f" | RSI {ind.get('rsi_14')} | حجم {ind.get('volume_ratio')}x"
+                )
+        except Exception as exc:
+            log.info("One-shot scan skipped for %s: %s", symbol, exc)
+        await asyncio.sleep(1.2)
+    if not results:
+        return "🔎 اسکن ۱۰ بازار پرتراکنش انجام شد؛ فعلاً سیگنال واجد شرایطی پیدا نشد. این به معنی نبود فرصت در کل بازار نیست."
+    return "🔎 نتایج اسکن بازار (۵ دقیقه):\\n" + "\\n".join(results) + (
+        "\\n\\n⚠️ فقط غربالگری اولیه است؛ پیش از تصمیم، روند ۱۵ دقیقه/۱ ساعت، کارمزد و حدضرر را بررسی کن."
+    )
+
+
 async def handle_text(client: httpx.AsyncClient, chat_id: str, text: str) -> None:
     command = text.split()
     if not command or command[0] in ("/start", "/help", "راهنما"):
         await send_text(client, chat_id, HELP)
+        return
+    if command[0] in ("/scan", "اسکن"):
+        await send_text(client, chat_id, "در حال اسکن ۱۰ بازار پرتراکنش نوبیتکس در تایم‌فریم ۵ دقیقه...")
+        try:
+            await send_text(client, chat_id, await scan_top_markets())
+        except Exception as exc:
+            log.warning("One-shot scan failed: %s", exc)
+            await send_text(client, chat_id, "اسکن انجام نشد؛ اتصال به نوبیتکس را بررسی کن و دوباره تلاش کن.")
         return
     if command[0] in ("/signal", "تحلیل"):
         if len(command) < 2:
