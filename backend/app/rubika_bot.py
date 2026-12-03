@@ -14,6 +14,7 @@ import httpx
 from .main import analyse_symbol, get_market_stats
 
 log = logging.getLogger("rubika-bot")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # Avoid logging token-bearing API URLs.
 API_ROOT = "https://botapi.rubika.ir/v3"
 TOKEN = os.getenv("RUBIKA_BOT_TOKEN", "").strip()
 TIMEFRAMES = {"1": "۱ دقیقه", "5": "۵ دقیقه", "15": "۱۵ دقیقه", "60": "۱ ساعت", "240": "۴ ساعت"}
@@ -31,7 +32,20 @@ async def api_call(client: httpx.AsyncClient, method: str, payload: dict[str, An
 
 
 async def send_text(client: httpx.AsyncClient, chat_id: str, text: str) -> None:
-    await api_call(client, "sendMessage", {"chat_id": chat_id, "text": text})
+    # Rubika may temporarily rate-limit sendMessage. Retry with backoff,
+    # but never let one failed message replay an entire getUpdates batch.
+    for attempt, delay in enumerate((2, 5, 10), start=1):
+        try:
+            await api_call(client, "sendMessage", {"chat_id": chat_id, "text": text})
+            return
+        except RuntimeError as exc:
+            if "TOO_REQUESTS" not in str(exc):
+                raise
+            if attempt == 3:
+                log.warning("Rubika rate limit persisted; dropping this reply after retries.")
+                return
+            log.warning("Rubika rate limited sendMessage; retry %s after %ss.", attempt, delay)
+            await asyncio.sleep(delay)
 
 
 def extract_message(update: dict) -> tuple[str | None, str]:
@@ -490,9 +504,14 @@ async def run_rubika_bot() -> None:
                 for update in updates:
                     if not isinstance(update, dict):
                         continue
-                    chat_id, text = extract_message(update)
-                    if chat_id and text:
-                        await handle_text(client, chat_id, text)
+                    chat_id, message_text = extract_message(update)
+                    if chat_id and message_text:
+                        try:
+                            await handle_text(client, chat_id, message_text)
+                        except Exception as exc:
+                            # Isolate a bad update so the remaining updates are processed
+                            # and the same batch is not replayed because of one send failure.
+                            log.warning("Could not process one Rubika update: %s", exc)
                 offset_id = page.get("next_offset_id") or offset_id
                 await asyncio.sleep(1)
             except asyncio.CancelledError:
