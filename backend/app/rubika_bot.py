@@ -74,15 +74,17 @@ def format_signal(result: dict) -> str:
 
 HELP = (
     "سلام! من دستیار هوشمند ترید نوبیتکس هستم.\n\n"
-    "دستورها:\n"
-    "/signal BTCIRT — تحلیل ۵ دقیقه\n"
-    "/signal BTCIRT 15 — تحلیل ۱۵ دقیقه\n"
-    "/signal ETHUSDT 60 — تحلیل یک‌ساعته\n"
-    "/scan — اسکن ۱۰ بازار پرتراکنش در تایم‌فریم ۵ دقیقه\n"
-    "/confirm XAUTIRT — بررسی هم‌زمان ۵، ۱۵ و ۶۰ دقیقه\n"
+    "📚 /markets — فهرست کامل بازارها (صفحه‌بندی)\n"
+    "🔎 /find BTC — جست‌وجوی نمادها\n"
+    "📊 /signal BTCIRT 15 — تحلیل یک بازار\n"
+    "🧭 /confirm BTCIRT — تأیید ۵، ۱۵ و ۶۰ دقیقه\n"
+    "🔍 /scan — اسکن ۱۰ بازار پرتراکنش\n"
+    "🤖 /ai BTCIRT 15 — تحلیل و توضیح هوشمند\n"
+    "🤖 /ai — راهنمای دستیار کوچک\n"
     "/help — راهنما\n\n"
     "تایم‌فریم‌های مجاز: 1، 5، 15، 60، 240\n"
-    "این ربات فقط داده عمومی بازار را تحلیل می‌کند و سفارش ثبت نمی‌کند."
+    "دستیار کوچک، سبک و مبتنی بر قواعد تحلیل است؛ مدل زبانی ابری نیست. "
+    "فقط داده عمومی را می‌خواند و سفارش ثبت نمی‌کند."
 )
 
 
@@ -159,10 +161,152 @@ async def scan_top_markets() -> str:
     )
 
 
+async def list_markets_page(page: int = 1, page_size: int = 15) -> str:
+    """List every market returned by Nobitex public stats, in stable pages."""
+    stats = await get_market_stats()
+    rows = []
+    for key, value in stats.items():
+        if key == "global" or not isinstance(value, dict) or "-" not in key:
+            continue
+        base, quote = key.split("-", 1)
+        if not base or quote not in ("rls", "usdt"):
+            continue
+        symbol = base.upper() + ("IRT" if quote == "rls" else "USDT")
+        rows.append((symbol, bool(value.get("isClosed"))))
+    rows.sort(key=lambda x: (x[1], x[0]))
+    total = len(rows)
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = max(1, min(page, pages))
+    chunk = rows[(page - 1) * page_size:page * page_size]
+    lines = [f"📚 فهرست بازارهای نوبیتکس | صفحه {page}/{pages}",
+             f"تعداد بازارهای دریافت‌شده: {total}", ""]
+    lines.extend(f"{i + (page - 1) * page_size}. {symbol}" + (" — بسته" if closed else "")
+                 for i, (symbol, closed) in enumerate(chunk, 1))
+    lines += ["", f"صفحه بعد: /markets {page + 1}" if page < pages else "به آخر فهرست رسیدی."]
+    lines.append("برای جست‌وجو: /find BTC")
+    return "\n".join(lines)
+
+
+async def find_markets(query: str) -> str:
+    stats = await get_market_stats()
+    needle = query.upper().replace("-", "").strip()
+    if not needle:
+        return "عبارت جست‌وجو را بنویس. نمونه: /find BTC"
+    matches = []
+    for key, value in stats.items():
+        if key == "global" or not isinstance(value, dict) or "-" not in key:
+            continue
+        base, quote = key.split("-", 1)
+        if quote not in ("rls", "usdt"):
+            continue
+        symbol = base.upper() + ("IRT" if quote == "rls" else "USDT")
+        if needle in symbol:
+            matches.append((symbol, bool(value.get("isClosed"))))
+    matches.sort()
+    if not matches:
+        return f"نمادی شامل «{needle}» پیدا نشد."
+    return f"🔎 نتیجه جست‌وجو ({len(matches)} بازار):\n" + "\n".join(
+        f"• {symbol}" + (" — بسته" if closed else "") for symbol, closed in matches[:40]
+    )
+
+
+def mini_ai_explain(result: dict) -> str:
+    if result.get("status") != "ok":
+        return result.get("message", "داده کافی برای تحلیل موجود نیست.")
+    ind = result.get("indicators", {})
+    signal = result.get("signal", "انتظار")
+    score = result.get("score", 0)
+    volume = ind.get("volume_ratio", 0) or 0
+    ut = ind.get("ut_bot", "نامشخص")
+    if signal == "خرید احتمالی":
+        headline = "نشانه‌های کوتاه‌مدت بیشتر به نفع خریداران است."
+    elif signal == "فروش/خروج احتمالی":
+        headline = "فشار فروش بیشتر است؛ ورود عجولانه ریسک بالایی دارد."
+    else:
+        headline = "نشانه‌ها هنوز هم‌جهت نیستند؛ صبر منطقی‌تر از ورود عجولانه است."
+    notes = []
+    rsi_value = ind.get("rsi_14")
+    if rsi_value is not None:
+        notes.append("RSI پایین است و می‌تواند نشانه ضعف/فروش بیش‌ازحد باشد." if rsi_value < 30
+                     else "RSI بالاست و احتمال داغ‌شدن حرکت وجود دارد." if rsi_value > 70
+                     else "RSI در محدوده میانی است و به‌تنهایی جهت قطعی نمی‌دهد.")
+    notes.append("MACD مثبت است." if (ind.get("macd_histogram") or 0) > 0 else "MACD منفی است.")
+    notes.append("میانگین‌های EMA کوتاه‌مدت صعودی‌اند." if (ind.get("ema_9") or 0) > (ind.get("ema_21") or 0)
+                 else "EMA ۹ زیر EMA ۲۱ است؛ روند کوتاه‌مدت ضعیف‌تر است.")
+    notes.append(f"UT Bot وضعیت {ut} دارد.")
+    notes.append("حجم برای تأیید حرکت ضعیف است." if volume < 0.5 else "حجم نسبت به میانگین قابل‌قبول است.")
+    return (f"🤖 جمع‌بندی دستیار کوچک برای {result['symbol']} ({TIMEFRAMES.get(result['timeframe'])}):\n"
+            f"{headline}\nامتیاز الگوریتم: {score}/100\n"
+            + "\n".join("• " + x for x in notes)
+            + "\n\nاین توضیح بر اساس قواعد ثابت و داده فعلی است، نه پیش‌بینی قطعی یا مدل زبانی؛ سود تضمین نمی‌شود.")
+
+
+async def mini_ai_reply(question: str) -> str:
+    q = question.strip()
+    low = q.lower()
+    if not q:
+        return ("🤖 دستیار کوچک آماده است. نمونه‌ها:\n"
+                "/ai BTCIRT 15 — تحلیل و توضیح نماد\n"
+                "/ai RSI — توضیح شاخص RSI\n"
+                "/ai MACD — توضیح MACD\n"
+                "/ai EMA — توضیح میانگین‌ها\n"
+                "/ai UT — توضیح UT Bot\n"
+                "/ai volume — توضیح حجم معاملات")
+    definitions = [
+        (("rsi", "آر اس آی"), "RSI قدرت و سرعت حرکت قیمت را در بازه اخیر می‌سنجد. زیر ۳۰ معمولاً ناحیه ضعف/اشباع فروش و بالای ۷۰ ناحیه اشباع خرید تلقی می‌شود؛ به‌تنهایی سیگنال ورود نیست."),
+        (("macd", "مکدی"), "MACD رابطه میانگین‌های متحرک را می‌سنجد. مثبت‌بودن هیستوگرام از شتاب صعودی و منفی‌بودن آن از شتاب نزولی خبر می‌دهد؛ بهتر است همراه روند و حجم بررسی شود."),
+        (("ema", "ایما"), "EMA میانگین متحرک با وزن بیشتر برای قیمت‌های جدید است. قرارگرفتن EMA ۹ بالای EMA ۲۱ می‌تواند نشانه برتری روند کوتاه‌مدت باشد، اما در بازار خنثی خطا می‌دهد."),
+        (("ut", "یو تی"), "UT Bot در این ربات با تقریب تقاطع قیمت و حدضرر دنباله‌رو مبتنی بر ATR محاسبه می‌شود؛ پیاده‌سازی رسمی اندیکاتور نیست و باید به‌عنوان فیلتر کمکی استفاده شود."),
+        (("volume", "حجم"), "نسبت حجم، حجم آخرین کندل را با میانگین ۲۰ کندل قبلی مقایسه می‌کند. حجم کم تأیید حرکت را ضعیف می‌کند؛ حجم بالا هم به‌تنهایی جهت بازار را مشخص نمی‌کند."),
+    ]
+    for keys, answer in definitions:
+        if any(k in low for k in keys):
+            return "🤖 توضیح دستیار کوچک:\n" + answer
+    parts = q.split()
+    if parts and len(parts[0]) <= 20 and parts[0].upper().replace("-", "").isalnum():
+        symbol = parts[0].upper().replace("-", "")
+        timeframe = parts[1] if len(parts) > 1 and parts[1] in TIMEFRAMES else "5"
+        try:
+            result = await analyse_symbol(symbol, timeframe)
+            return mini_ai_explain(result)
+        except Exception:
+            pass
+    if any(k in low for k in ("بازار", "وضعیت", "market")):
+        try:
+            stats = await get_market_stats()
+            active = sum(1 for k, v in stats.items() if k != "global" and isinstance(v, dict)
+                         and k.endswith(("-rls", "-usdt")) and not v.get("isClosed"))
+            closed = sum(1 for k, v in stats.items() if k != "global" and isinstance(v, dict)
+                         and k.endswith(("-rls", "-usdt")) and v.get("isClosed"))
+            return f"🤖 نمای کلی: {active} بازار باز و {closed} بازار بسته در آمار عمومی نوبیتکس دریافت شد. برای فهرست کامل /markets و برای بررسی نماد /ai BTCIRT را بفرست."
+        except Exception:
+            return "فعلاً دریافت وضعیت بازار ممکن نیست؛ کمی بعد دوباره تلاش کن."
+    return ("🤖 برای تحلیل یک نماد بنویس: /ai BTCIRT 15\n"
+            "برای آموزش شاخص‌ها بنویس /ai RSI یا /ai MACD یا /ai EMA یا /ai UT یا /ai volume. "
+            "من دستیار سبک مبتنی بر قواعد هستم و پاسخ آزاد مانند ChatGPT تولید نمی‌کنم.")
+
+
 async def handle_text(client: httpx.AsyncClient, chat_id: str, text: str) -> None:
     command = text.split()
     if not command or command[0] in ("/start", "/help", "راهنما"):
         await send_text(client, chat_id, HELP)
+        return
+    if command[0] in ("/markets", "بازارها"):
+        try:
+            page = int(command[1]) if len(command) > 1 else 1
+            await send_text(client, chat_id, await list_markets_page(page))
+        except ValueError:
+            await send_text(client, chat_id, "شماره صفحه باید عدد باشد. نمونه: /markets 2")
+        except Exception as exc:
+            log.warning("Market list failed: %s", exc)
+            await send_text(client, chat_id, "دریافت فهرست بازارها ناموفق بود؛ اتصال را بررسی کن.")
+        return
+    if command[0] in ("/find", "جستجو"):
+        await send_text(client, chat_id, await find_markets(command[1] if len(command) > 1 else ""))
+        return
+    if command[0] in ("/ai", "/ask", "هوش"):
+        question = " ".join(command[1:])
+        await send_text(client, chat_id, await mini_ai_reply(question))
         return
     if command[0] in ("/scan", "اسکن"):
         await send_text(client, chat_id, "در حال اسکن ۱۰ بازار پرتراکنش نوبیتکس در تایم‌فریم ۵ دقیقه...")
