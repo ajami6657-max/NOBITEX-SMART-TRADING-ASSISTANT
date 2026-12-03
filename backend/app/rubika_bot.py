@@ -79,10 +79,47 @@ HELP = (
     "/signal BTCIRT 15 — تحلیل ۱۵ دقیقه\n"
     "/signal ETHUSDT 60 — تحلیل یک‌ساعته\n"
     "/scan — اسکن ۱۰ بازار پرتراکنش در تایم‌فریم ۵ دقیقه\n"
+    "/confirm XAUTIRT — بررسی هم‌زمان ۵، ۱۵ و ۶۰ دقیقه\n"
     "/help — راهنما\n\n"
     "تایم‌فریم‌های مجاز: 1، 5، 15، 60، 240\n"
     "این ربات فقط داده عمومی بازار را تحلیل می‌کند و سفارش ثبت نمی‌کند."
 )
+
+
+async def confirm_symbol(symbol: str) -> str:
+    """Compare 5m, 15m and 1h public-data signals; never places orders."""
+    frames = ("5", "15", "60")
+    raw = await asyncio.gather(
+        *(analyse_symbol(symbol, frame) for frame in frames),
+        return_exceptions=True,
+    )
+    results = []
+    lines = [f"🧭 تأیید چندتایم‌فریمی {symbol}:"]
+    for frame, item in zip(frames, raw):
+        if isinstance(item, Exception) or item.get("status") != "ok":
+            lines.append(f"• {TIMEFRAMES[frame]}: داده معتبر در دسترس نیست")
+            continue
+        results.append(item)
+        ind = item.get("indicators", {})
+        lines.append(
+            f"• {TIMEFRAMES[frame]}: {item['signal']} | امتیاز {item['score']}/100"
+            f" | UT {ind.get('ut_bot')} | حجم {ind.get('volume_ratio')}x"
+        )
+    if len(results) != 3:
+        verdict = "تأیید کافی نیست؛ داده هر سه تایم‌فریم لازم است."
+    else:
+        buy_ok = all(x["signal"] == "خرید احتمالی" for x in results)
+        sell_ok = all(x["signal"] == "فروش/خروج احتمالی" for x in results)
+        hourly = results[-1]["indicators"]
+        hourly_volume_ok = hourly.get("volume_ratio", 0) >= 0.5
+        if buy_ok and hourly.get("ut_bot") != "نزولی" and hourly_volume_ok:
+            verdict = "هم‌جهتی صعودی در هر سه تایم‌فریم؛ همچنان نیازمند بررسی ریسک و کارمزد."
+        elif sell_ok and hourly.get("ut_bot") != "صعودی" and hourly_volume_ok:
+            verdict = "هم‌جهتی نزولی در هر سه تایم‌فریم؛ همچنان نیازمند بررسی ریسک."
+        else:
+            verdict = "تأیید کامل وجود ندارد؛ فعلاً وضعیت انتظار و بررسی بیشتر."
+    return "\\n".join(lines + ["", "نتیجه فیلتر: " + verdict,
+        "⚠️ این فیلتر آزمایشی است؛ سیگنال قطعی یا توصیه مالی نیست."])
 
 
 async def scan_top_markets() -> str:
@@ -134,6 +171,18 @@ async def handle_text(client: httpx.AsyncClient, chat_id: str, text: str) -> Non
         except Exception as exc:
             log.warning("One-shot scan failed: %s", exc)
             await send_text(client, chat_id, "اسکن انجام نشد؛ اتصال به نوبیتکس را بررسی کن و دوباره تلاش کن.")
+        return
+    if command[0] in ("/confirm", "تأیید"):
+        if len(command) < 2:
+            await send_text(client, chat_id, "نماد را وارد کن. نمونه: /confirm XAUTIRT")
+            return
+        symbol = command[1].upper()
+        await send_text(client, chat_id, f"در حال بررسی هم‌زمان ۵، ۱۵ و ۶۰ دقیقه برای {symbol} ...")
+        try:
+            await send_text(client, chat_id, await confirm_symbol(symbol))
+        except Exception as exc:
+            log.warning("Multi-timeframe confirmation failed: %s", exc)
+            await send_text(client, chat_id, "بررسی چندتایم‌فریمی انجام نشد؛ نماد یا اتصال را بررسی کن.")
         return
     if command[0] in ("/signal", "تحلیل"):
         if len(command) < 2:
