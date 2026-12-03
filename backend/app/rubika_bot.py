@@ -24,7 +24,9 @@ async def api_call(client: httpx.AsyncClient, method: str, payload: dict[str, An
     response.raise_for_status()
     data = response.json()
     if data.get("status") != "OK":
-        raise RuntimeError(f"Rubika {method} failed: {data.get('status_det', 'unknown error')}")
+        detail = data.get("status_det") or data.get("message") or data.get("error") or repr(data)
+        log.warning("Rubika API rejected %s: %s", method, str(detail)[:500])
+        raise RuntimeError(f"Rubika {method} failed: {str(detail)[:300]}")
     return data.get("data") or {}
 
 
