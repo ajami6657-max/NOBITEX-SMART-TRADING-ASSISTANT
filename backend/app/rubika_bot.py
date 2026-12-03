@@ -170,7 +170,8 @@ HELP = (
     "سلام! من دستیار هوشمند ترید نوبیتکس هستم.\n\n"
     "📚 /markets — فهرست کامل بازارها (صفحه‌بندی)\n"
     "🔎 /find BTC — جست‌وجوی نمادها\n"
-    "📊 /signal BTCIRT 15 — تحلیل یک بازار\n"
+    "📊 /signal BTCIRT 15 — تحلیل + بخر/بفروش/صبر کن\n"
+    "⚡ /scalp BTCIRT — تصمیم اسکالپ با ۵، ۱۵ و ۶۰ دقیقه\n"
     "🧭 /confirm BTCIRT — تأیید ۵، ۱۵ و ۶۰ دقیقه\n"
     "🔍 /scan — اسکن ۱۰ بازار پرتراکنش\n"
     "🤖 /ai BTCIRT 15 — تحلیل و توضیح هوشمند\n"
@@ -329,8 +330,10 @@ def mini_ai_explain(result: dict) -> str:
                  else "EMA ۹ زیر EMA ۲۱ است؛ روند کوتاه‌مدت ضعیف‌تر است.")
     notes.append(f"UT Bot وضعیت {ut} دارد.")
     notes.append("حجم برای تأیید حرکت ضعیف است." if volume < 0.5 else "حجم نسبت به میانگین قابل‌قبول است.")
+    action, action_reason = scalp_decision(result)
     return (f"🤖 جمع‌بندی دستیار کوچک برای {result['symbol']} ({TIMEFRAMES.get(result['timeframe'])}):\n"
             f"{headline}\nامتیاز الگوریتم: {score}/100\n"
+            f"📌 تصمیم: {action}\nدلیل: {action_reason}\n"
             + "\n".join("• " + x for x in notes)
             + "\n\nاین توضیح بر اساس قواعد ثابت و داده فعلی است، نه پیش‌بینی قطعی یا مدل زبانی؛ سود تضمین نمی‌شود.")
 
