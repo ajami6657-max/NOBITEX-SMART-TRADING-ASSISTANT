@@ -120,6 +120,10 @@ async def scalp_report(symbol: str) -> str:
             elif action.startswith("🔴") and (h["signal"] == "خرید احتمالی" or h["indicators"].get("ut_bot") == "صعودی"):
                 action = "🟡 صبر کن؛ روند یک‌ساعته خلاف خروج است"
                 why += " همچنین یک‌ساعته صعودی است."
+        if all(float(results[frame].get("indicators", {}).get("volume_ratio") or 0) < 0.5
+               for frame in ("5", "15", "60") if frame in results) and len(results) == 3:
+            action = "🟡 بازار کم‌حجم؛ فعلاً وارد معامله نشو"
+            why += " حجم هر سه تایم‌فریم کمتر از ۰٫۵ برابر میانگین است؛ سیگنال قابل اتکا نیست."
     lines += ["", "📌 تصمیم ربات: " + action, "دلیل: " + why]
     if action.startswith("🟢") and "5" in results:
         plan = results["5"].get("trade_plan")
@@ -209,7 +213,13 @@ async def confirm_symbol(symbol: str) -> str:
         sell_ok = all(x["signal"] == "فروش/خروج احتمالی" for x in results)
         hourly = results[-1]["indicators"]
         hourly_volume_ok = hourly.get("volume_ratio", 0) >= 0.5
-        if buy_ok and hourly.get("ut_bot") != "نزولی" and hourly_volume_ok:
+        all_volumes_weak = all(
+            float(x.get("indicators", {}).get("volume_ratio") or 0) < 0.5
+            for x in results
+        )
+        if all_volumes_weak:
+            verdict = "بازار کم‌حجم است؛ حجم هر سه تایم‌فریم زیر ۰٫۵ برابر میانگین است و سیگنال قابل اتکا نیست. فعلاً انتظار."
+        elif buy_ok and hourly.get("ut_bot") != "نزولی" and hourly_volume_ok:
             verdict = "هم‌جهتی صعودی در هر سه تایم‌فریم؛ همچنان نیازمند بررسی ریسک و کارمزد."
         elif sell_ok and hourly.get("ut_bot") != "صعودی" and hourly_volume_ok:
             verdict = "هم‌جهتی نزولی در هر سه تایم‌فریم؛ همچنان نیازمند بررسی ریسک."
