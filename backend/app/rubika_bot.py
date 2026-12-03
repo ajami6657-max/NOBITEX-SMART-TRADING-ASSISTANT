@@ -1,0 +1,138 @@
+"""Rubika Bot API polling adapter for the Nobitex analysis service.
+
+Set RUBIKA_BOT_TOKEN as a secret environment variable. Never commit the token.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from typing import Any
+
+import httpx
+
+from .main import analyse_symbol
+
+log = logging.getLogger("rubika-bot")
+API_ROOT = "https://botapi.rubika.ir/v3"
+TOKEN = os.getenv("RUBIKA_BOT_TOKEN", "").strip()
+TIMEFRAMES = {"1": "۱ دقیقه", "5": "۵ دقیقه", "15": "۱۵ دقیقه", "60": "۱ ساعت", "240": "۴ ساعت"}
+
+
+async def api_call(client: httpx.AsyncClient, method: str, payload: dict[str, Any]) -> dict:
+    response = await client.post(f"{API_ROOT}/{TOKEN}/{method}", json=payload)
+    response.raise_for_status()
+    data = response.json()
+    if data.get("status") != "OK":
+        raise RuntimeError(f"Rubika {method} failed: {data.get('status_det', 'unknown error')}")
+    return data.get("data") or {}
+
+
+async def send_text(client: httpx.AsyncClient, chat_id: str, text: str) -> None:
+    await api_call(client, "sendMessage", {"chat_id": chat_id, "text": text})
+
+
+def extract_message(update: dict) -> tuple[str | None, str]:
+    msg = update.get("new_message") or update.get("message") or {}
+    if not isinstance(msg, dict):
+        return None, ""
+    chat_id = msg.get("chat_id") or update.get("chat_id")
+    text = msg.get("text") or ""
+    return (str(chat_id) if chat_id else None), str(text).strip()
+
+
+def format_signal(result: dict) -> str:
+    if result.get("status") != "ok":
+        return f"⚠️ {result.get('message', 'داده کافی یا معتبر نیست؛ سیگنالی صادر نشد.')}"
+    ind = result.get("indicators", {})
+    lines = [
+        f"📊 تحلیل {result['symbol']} | تایم‌فریم {TIMEFRAMES.get(result['timeframe'], result['timeframe'])}",
+        f"نتیجه: {result['signal']}",
+        f"امتیاز الگوریتم: {result['score']}/100",
+        f"قیمت آخرین کندل: {result['last_close']}",
+        "",
+        f"RSI: {ind.get('rsi_14')}",
+        f"MACD: {ind.get('macd_histogram')}",
+        f"EMA 9 / 21 / 50: {ind.get('ema_9')} / {ind.get('ema_21')} / {ind.get('ema_50')}",
+        f"UT Bot: {ind.get('ut_bot')}",
+        f"حجم نسبت به میانگین: {ind.get('volume_ratio')}x",
+    ]
+    if result.get("reasons"):
+        lines += ["", "دلایل:", *[f"• {reason}" for reason in result["reasons"]]]
+    plan = result.get("trade_plan")
+    if plan:
+        lines += [
+            "", "سطوح محاسباتی (نه توصیه قطعی):",
+            f"ورود مرجع: {plan['entry_reference']}",
+            f"حد ضرر: {plan['stop_loss']}",
+            f"هدف ۱: {plan['take_profit_1']}",
+            f"هدف ۲: {plan['take_profit_2']}",
+        ]
+    lines += ["", "⚠️ داده و سیگنال ممکن است دیرهنگام یا خطادار باشد؛ سود تضمین نمی‌شود. سفارش‌گذاری خودکار انجام نمی‌شود."]
+    return "\n".join(lines)
+
+
+HELP = (
+    "سلام! من دستیار هوشمند ترید نوبیتکس هستم.\n\n"
+    "دستورها:\n"
+    "/signal BTCIRT — تحلیل ۵ دقیقه\n"
+    "/signal BTCIRT 15 — تحلیل ۱۵ دقیقه\n"
+    "/signal ETHUSDT 60 — تحلیل یک‌ساعته\n"
+    "/help — راهنما\n\n"
+    "تایم‌فریم‌های مجاز: 1، 5، 15، 60، 240\n"
+    "این ربات فقط داده عمومی بازار را تحلیل می‌کند و سفارش ثبت نمی‌کند."
+)
+
+
+async def handle_text(client: httpx.AsyncClient, chat_id: str, text: str) -> None:
+    command = text.split()
+    if not command or command[0] in ("/start", "/help", "راهنما"):
+        await send_text(client, chat_id, HELP)
+        return
+    if command[0] in ("/signal", "تحلیل"):
+        if len(command) < 2:
+            await send_text(client, chat_id, "نماد را وارد کن. نمونه: /signal BTCIRT یا /signal BTCIRT 15")
+            return
+        symbol = command[1].upper()
+        timeframe = command[2] if len(command) > 2 else "5"
+        if timeframe not in TIMEFRAMES:
+            await send_text(client, chat_id, "تایم‌فریم نامعتبر است. یکی از این‌ها را بفرست: 1، 5، 15، 60، 240")
+            return
+        await send_text(client, chat_id, f"در حال دریافت داده و تحلیل {symbol} ...")
+        try:
+            result = await analyse_symbol(symbol, timeframe)
+            await send_text(client, chat_id, format_signal(result))
+        except Exception as exc:
+            log.warning("Signal request failed: %s", exc)
+            await send_text(client, chat_id, "تحلیل انجام نشد. نماد را بررسی کن یا کمی بعد دوباره تلاش کن.")
+        return
+    await send_text(client, chat_id, "دستور را متوجه نشدم. برای راهنما /help را بفرست.")
+
+
+async def run_rubika_bot() -> None:
+    if not TOKEN:
+        log.info("RUBIKA_BOT_TOKEN is not configured; Rubika polling is disabled.")
+        return
+    offset_id: str | None = None
+    async with httpx.AsyncClient(timeout=35.0) as client:
+        log.info("Rubika bot polling started.")
+        while True:
+            try:
+                payload: dict[str, Any] = {"limit": 20}
+                if offset_id:
+                    payload["offset_id"] = offset_id
+                page = await api_call(client, "getUpdates", payload)
+                updates = page.get("updates", [])
+                for update in updates:
+                    if not isinstance(update, dict):
+                        continue
+                    chat_id, text = extract_message(update)
+                    if chat_id and text:
+                        await handle_text(client, chat_id, text)
+                offset_id = page.get("next_offset_id") or offset_id
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Rubika polling error: %s", exc)
+                await asyncio.sleep(5)
