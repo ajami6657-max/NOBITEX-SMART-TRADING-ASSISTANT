@@ -24,6 +24,7 @@ HTTP_TIMEOUT = 15.0
 _events: list[dict[str, Any]] = []
 _last_alert: dict[str, str] = {}
 _scan_task: asyncio.Task | None = None
+_rubika_task: asyncio.Task | None = None
 
 
 async def get_json(path: str, params: dict | None = None) -> dict:
@@ -274,17 +275,22 @@ async def scan_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global _scan_task
+    global _scan_task, _rubika_task
     if SCANNER_ENABLED:
         _scan_task = asyncio.create_task(scan_loop())
         log.info("Background scanner enabled")
+    if os.getenv("RUBIKA_BOT_TOKEN", "").strip():
+        # Import here to avoid a module cycle: the bot reuses analyse_symbol.
+        from .rubika_bot import run_rubika_bot
+        _rubika_task = asyncio.create_task(run_rubika_bot())
     yield
-    if _scan_task:
-        _scan_task.cancel()
-        try:
-            await _scan_task
-        except asyncio.CancelledError:
-            pass
+    for task in (_scan_task, _rubika_task):
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="دستیار هوشمند ترید نوبیتکس", version="0.1.0", lifespan=lifespan)
