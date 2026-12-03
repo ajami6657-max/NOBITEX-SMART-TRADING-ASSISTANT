@@ -41,6 +41,98 @@ def extract_message(update: dict) -> tuple[str | None, str]:
     return (str(chat_id) if chat_id else None), str(text).strip()
 
 
+def scalp_decision(result: dict) -> tuple[str, str]:
+    """Conservative rule-based scalp filter; a high score alone is never an entry."""
+    if result.get("status") != "ok":
+        return "⏸ صبر کن", "داده معتبر کافی نیست."
+    ind = result.get("indicators", {})
+    score = float(result.get("score") or 0)
+    rsi_value = ind.get("rsi_14")
+    macd = float(ind.get("macd_histogram") or 0)
+    ema_up = float(ind.get("ema_9") or 0) > float(ind.get("ema_21") or 0)
+    ut = ind.get("ut_bot")
+    volume = float(ind.get("volume_ratio") or 0)
+    rsi_buy_ok = rsi_value is not None and 45 <= float(rsi_value) <= 70
+    rsi_sell_ok = rsi_value is not None and 30 <= float(rsi_value) <= 55
+    buy = score >= 80 and volume >= 0.8 and ut in ("خرید", "صعودی") and macd > 0 and ema_up and rsi_buy_ok
+    sell = score <= 20 and volume >= 0.8 and ut in ("فروش", "نزولی") and macd < 0 and not ema_up and rsi_sell_ok
+    if buy:
+        return "🟢 شرایط خرید اسکالپ تأیید اولیه دارد", "هم‌جهتی شاخص‌ها و حجم مناسب دیده می‌شود؛ با حدضرر و اندازه موقعیت کوچک."
+    if sell:
+        return "🔴 فشار فروش؛ اگر دارایی داری خروج/فروش را بررسی کن", "شاخص‌ها نزولی و حجم برای تأیید مناسب است؛ فروش استقراضی پیشنهاد نشده."
+    reasons = []
+    if volume < 0.8:
+        reasons.append(f"حجم {volume}x است و به حد تأیید ۰٫۸x نرسیده")
+    if ut not in ("خرید", "صعودی") and score >= 50:
+        reasons.append("UT Bot هنوز صعود را تأیید نمی‌کند")
+    if macd <= 0 and score >= 50:
+        reasons.append("شتاب MACD مثبت نیست")
+    if not ema_up and score >= 50:
+        reasons.append("EMA ۹ بالاتر از EMA ۲۱ نیست")
+    if score < 80 and score > 20:
+        reasons.append("امتیاز برای ورود کافی نیست")
+    if not reasons:
+        reasons.append("شرایط ورود/خروج هم‌زمان کامل نیست")
+    return "🟡 فعلاً صبر کن؛ ورود اسکالپ تأیید نشد", "؛ ".join(reasons) + "."
+
+
+async def scalp_report(symbol: str) -> str:
+    """Scalp decision: 5m trigger, 15m confirmation, 1h context."""
+    frames = ("5", "15", "60")
+    raw = await asyncio.gather(
+        *(analyse_symbol(symbol, frame) for frame in frames),
+        return_exceptions=True,
+    )
+    results = {}
+    lines = [f"⚡ بررسی اسکالپ {symbol}"]
+    for frame, item in zip(frames, raw):
+        if isinstance(item, Exception) or not isinstance(item, dict) or item.get("status") != "ok":
+            lines.append(f"• {TIMEFRAMES[frame]}: داده معتبر موجود نیست")
+            continue
+        results[frame] = item
+        ind = item.get("indicators", {})
+        lines.append(
+            f"• {TIMEFRAMES[frame]}: {item['signal']} | امتیاز {item['score']}/100"
+            f" | UT {ind.get('ut_bot')} | حجم {ind.get('volume_ratio')}x"
+        )
+    if "5" not in results or "15" not in results:
+        action = "⏸ صبر کن"
+        why = "داده معتبر ۵ و ۱۵ دقیقه برای تصمیم اسکالپ کامل نیست."
+    else:
+        d5, why5 = scalp_decision(results["5"])
+        r5, r15 = results["5"], results["15"]
+        buy_confirm = d5.startswith("🟢") and r15["signal"] == "خرید احتمالی" and r15["indicators"].get("ut_bot") != "نزولی"
+        sell_confirm = d5.startswith("🔴") and r15["signal"] == "فروش/خروج احتمالی" and r15["indicators"].get("ut_bot") != "صعودی"
+        if buy_confirm:
+            action = "🟢 خرید اسکالپ؛ تأیید اولیه ۵ و ۱۵ دقیقه"
+            why = "تریگر ۵ دقیقه و روند ۱۵ دقیقه هم‌جهت‌اند. ورود پله‌ای و حدضرر ضروری است."
+        elif sell_confirm:
+            action = "🔴 فشار فروش؛ خروج/فروش دارایی را بررسی کن"
+            why = "۵ و ۱۵ دقیقه هم‌جهت نزولی‌اند. این ربات فروش استقراضی انجام نمی‌دهد."
+        else:
+            action = "🟡 صبر کن؛ فعلاً وارد معامله اسکالپ نشو"
+            why = why5 + " تایم‌فریم ۱۵ دقیقه تأیید کامل نداده است."
+        if "60" in results:
+            h = results["60"]
+            if action.startswith("🟢") and (h["signal"] == "فروش/خروج احتمالی" or h["indicators"].get("ut_bot") == "نزولی"):
+                action = "🟡 صبر کن؛ روند یک‌ساعته خلاف ورود است"
+                why += " همچنین یک‌ساعته نزولی است."
+            elif action.startswith("🔴") and (h["signal"] == "خرید احتمالی" or h["indicators"].get("ut_bot") == "صعودی"):
+                action = "🟡 صبر کن؛ روند یک‌ساعته خلاف خروج است"
+                why += " همچنین یک‌ساعته صعودی است."
+    lines += ["", "📌 تصمیم ربات: " + action, "دلیل: " + why]
+    if action.startswith("🟢") and "5" in results:
+        plan = results["5"].get("trade_plan")
+        if plan:
+            lines += ["", "سطوح محاسباتی ۵ دقیقه (فرضی):",
+                      f"ورود مرجع: {plan['entry_reference']}",
+                      f"حد ضرر: {plan['stop_loss']}",
+                      f"هدف ۱: {plan['take_profit_1']}",
+                      f"هدف ۲: {plan['take_profit_2']}"]
+    lines.append("⚠️ تصمیم الگوریتمی آزمایشی است، سود تضمین نمی‌شود و جایگزین مدیریت ریسک نیست؛ سفارش خودکار ثبت نمی‌شود.")
+    return "\n".join(lines)
+
+
 def format_signal(result: dict) -> str:
     if result.get("status") != "ok":
         return f"⚠️ {result.get('message', 'داده کافی یا معتبر نیست؛ سیگنالی صادر نشد.')}"
@@ -57,10 +149,12 @@ def format_signal(result: dict) -> str:
         f"UT Bot: {ind.get('ut_bot')}",
         f"حجم نسبت به میانگین: {ind.get('volume_ratio')}x",
     ]
+    action, action_reason = scalp_decision(result)
+    lines += ["", "📌 تصمیم ربات: " + action, "دلیل: " + action_reason]
     if result.get("reasons"):
         lines += ["", "دلایل:", *[f"• {reason}" for reason in result["reasons"]]]
     plan = result.get("trade_plan")
-    if plan:
+    if plan and action.startswith("🟢"):
         lines += [
             "", "سطوح محاسباتی (نه توصیه قطعی):",
             f"ورود مرجع: {plan['entry_reference']}",
@@ -311,6 +405,18 @@ async def handle_text(client: httpx.AsyncClient, chat_id: str, text: str) -> Non
     if command[0] in ("/ai", "/ask", "هوش"):
         question = " ".join(command[1:])
         await send_text(client, chat_id, await mini_ai_reply(question))
+        return
+    if command[0] in ("/scalp", "اسکالپ"):
+        if len(command) < 2:
+            await send_text(client, chat_id, "نماد را وارد کن. نمونه: /scalp XAUTIRT")
+            return
+        symbol = command[1].upper()
+        await send_text(client, chat_id, f"در حال بررسی اسکالپ {symbol} در ۵، ۱۵ و ۶۰ دقیقه...")
+        try:
+            await send_text(client, chat_id, await scalp_report(symbol))
+        except Exception as exc:
+            log.warning("Scalp analysis failed: %s", exc)
+            await send_text(client, chat_id, "تحلیل اسکالپ انجام نشد؛ نماد یا اتصال را بررسی کن.")
         return
     if command[0] in ("/scan", "اسکن"):
         await send_text(client, chat_id, "در حال اسکن ۱۰ بازار پرتراکنش نوبیتکس در تایم‌فریم ۵ دقیقه...")
